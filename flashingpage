@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Flashing ECG Panel</title>
+<style>
+  :root{
+    /* Replace these with your logo's exact hex colors if you have them */
+    --primary: #5b2cc4;    /* purple */
+    --secondary: #ffd600;  /* yellow */
+    --flash-speed: 0.35s;  /* smaller = faster flashing */
+    --ecg-stroke-width: 8; /* stroke width of the ECG line in px (will scale) */
+  }
+
+  /* page reset and full-bleed */
+  html,body{
+    height:100%;
+    margin:0;
+    background: var(--primary);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing:antialiased;
+    -moz-osx-font-smoothing:grayscale;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  }
+
+  /* Container that alternates background color rapidly */
+  .stage{
+    height:100%;
+    width:100%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    position:relative;
+    overflow:hidden;
+    animation: bgFlash var(--flash-speed) linear infinite alternate;
+    -webkit-animation: bgFlash var(--flash-speed) linear infinite alternate;
+  }
+  @keyframes bgFlash{
+    0%{ background: var(--primary); }
+    100%{ background: var(--secondary); }
+  }
+
+  /* Centered area for the ECG; keep padding so users can hold phone without covering waveform */
+  .panel{
+    width:100%;
+    height:100%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:4vh 4vw;
+    box-sizing:border-box;
+  }
+
+  /* SVG will scale to screen width but keep height moderate */
+  svg.ecg {
+    width:100%;
+    max-width:1200px;
+    height: 42vh;
+    max-height:420px;
+    display:block;
+    overflow:visible;
+  }
+
+  /* ECG path styles - two overlapping paths (purple & yellow) */
+  .ecg-path {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+    /* stroke width scales with viewport: use CSS calc to approximate */
+    stroke-width: calc(var(--ecg-stroke-width) * (1vw / 10 + 1));
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.08));
+  }
+
+  .ecg-primary { stroke: var(--primary); opacity: 1; }
+  .ecg-secondary { stroke: var(--secondary); opacity: 0; }
+
+  /* We'll animate opacity so the visible ECG color contrasts the background */
+  .stage:not(.paused) .ecg-primary {
+    animation: ecgColorAlt var(--flash-speed) linear infinite alternate;
+  }
+  .stage:not(.paused) .ecg-secondary {
+    animation: ecgColorAlt var(--flash-speed) linear infinite alternate-reverse;
+  }
+  @keyframes ecgColorAlt {
+    0% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  /* "drawing" animation: dash offset loops to make the line pulse along the waveform.
+     We'll set dasharray from JS to path length for a smooth effect. */
+  .draw {
+    stroke-dasharray: 1 0;
+    stroke-dashoffset: 0;
+    animation: drawAnim 1.2s linear infinite;
+    transform-origin: center;
+  }
+  @keyframes drawAnim {
+    0% { stroke-dashoffset: 0; opacity: 1; }
+    60% { stroke-dashoffset: -1; opacity: 1; }
+    100% { stroke-dashoffset: -2; opacity: 1; }
+  }
+
+  /* Controls */
+  .controls{
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 18px;
+    display:flex;
+    gap:10px;
+    align-items:center;
+    z-index:30;
+  }
+  .btn{
+    background: rgba(0,0,0,0.18);
+    border: 1px solid rgba(255,255,255,0.2);
+    color: #fff;
+    padding:10px 14px;
+    border-radius: 8px;
+    font-size:14px;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    cursor:pointer;
+    user-select:none;
+  }
+  .btn:active{ transform: translateY(1px); }
+
+  /* Warning */
+  .warning{
+    position:absolute;
+    top:12px;
+    left:12px;
+    background: rgba(0,0,0,0.30);
+    color: #fff;
+    padding:8px 10px;
+    border-radius:8px;
+    font-size:12px;
+    z-index:30;
+    max-width:66%;
+    line-height:1.1;
+  }
+
+  /* Pause behavior: when paused, stop all animations */
+  .paused .stage,
+  .paused .stage * {
+    animation-play-state: paused !important;
+    -webkit-animation-play-state: paused !important;
+  }
+
+  /* Make controls smaller on tiny phones */
+  @media (max-width:420px){
+    .warning{ font-size:11px; max-width:72%; }
+    .btn{ padding:8px 10px; font-size:13px; }
+    svg.ecg { height: 36vh; }
+  }
+</style>
+</head>
+<body>
+  <div id="app">
+    <div class="stage" id="stage">
+      <div class="panel" role="img" aria-label="Flashing purple and yellow background with animated ECG waveform.">
+        <!-- SVG ECG: path drawn left-to-right; tweak viewBox for scaling -->
+        <svg class="ecg" viewBox="0 0 1200 300" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <!-- background subtle guide (not visible) -->
+          <rect x="0" y="0" width="1200" height="300" fill="none"></rect>
+
+          <!-- A single ECG path shape repeated as two strokes (primary & secondary) -->
+          <!-- The `d` below is approximated ECG waveform: flat line, small bump, sharp spike (QRS), plateau, smaller bumps -->
+          <path id="ecgPathPrimary" class="ecg-path ecg-primary draw"
+                d="M 0 160
+                   L 140 160
+                   L 175 150
+                   L 190 165
+                   L 225 165
+                   L 260 40   /* big spike rising */
+                   L 300 260  /* spike drop */
+                   L 340 165
+                   L 420 165
+                   L 460 150
+                   L 490 170
+                   L 560 170
+                   L 640 170
+                   L 700 145
+                   L 740 165
+                   L 820 165
+                   L 920 165
+                   L 980 150
+                   L 1020 170
+                   L 1100 170
+                   L 1200 170"></path>
+
+          <path id="ecgPathSecondary" class="ecg-path ecg-secondary draw"
+                d="M 0 160
+                   L 140 160
+                   L 175 150
+                   L 190 165
+                   L 225 165
+                   L 260 40
+                   L 300 260
+                   L 340 165
+                   L 420 165
+                   L 460 150
+                   L 490 170
+                   L 560 170
+                   L 640 170
+                   L 700 145
+                   L 740 165
+                   L 820 165
+                   L 920 165
+                   L 980 150
+                   L 1020 170
+                   L 1100 170
+                   L 1200 170"></path>
+        </svg>
+      </div>
+    </div>
+
+    <div class="warning" id="warning">
+      Caution: flashing lights. Tap <strong>Pause</strong> if you are sensitive to flashes.
+    </div>
+
+    <div class="controls" id="controls">
+      <button class="btn" id="toggleBtn" aria-pressed="false">Pause</button>
+      <button class="btn" id="fsBtn">Fullscreen</button>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const root = document.documentElement;
+  // If you know exact hexes from your logo, assign them here. Otherwise the CSS defaults above are used.
+  const primaryHex = null;   // e.g. "#5b2cc4" or null
+  const secondaryHex = null; // e.g. "#ffd600" or null
+  if(primaryHex) root.style.setProperty('--primary', primaryHex);
+  if(secondaryHex) root.style.setProperty('--secondary', secondaryHex);
+
+  const stage = document.getElementById('stage');
+  const toggleBtn = document.getElementById('toggleBtn');
+  const fsBtn = document.getElementById('fsBtn');
+  let paused = false;
+
+  function setPaused(p){
+    paused = !!p;
+    if(paused){
+      document.body.classList.add('paused');
+      toggleBtn.textContent = 'Play';
+      toggleBtn.setAttribute('aria-pressed','true');
+    } else {
+      document.body.classList.remove('paused');
+      toggleBtn.textContent = 'Pause';
+      toggleBtn.setAttribute('aria-pressed','false');
+    }
+  }
+
+  toggleBtn.addEventListener('click', ()=> setPaused(!paused));
+
+  fsBtn.addEventListener('click', async ()=>{
+    const el = document.documentElement;
+    if (!document.fullscreenElement) {
+      try { await el.requestFullscreen(); }
+      catch(e){ /* ignore errors (some browsers block) */ }
+    } else {
+      try { await document.exitFullscreen(); } catch(e){}
+    }
+  });
+
+  // Setup stroke-dasharray & dashoffset for "draw" animation to look smooth.
+  // We set dasharray to the path length and animate stroke-dashoffset in CSS animation.
+  function setupPath(pathEl, durationMultiplier = 1){
+    if(!pathEl) return;
+    const len = pathEl.getTotalLength();
+    // Make dasharray slightly larger to allow a moving-lit effect
+    const dashLength = Math.max(12, len * 0.35);
+    pathEl.style.strokeDasharray = `${dashLength} ${len}`;
+    // Speed: base duration scaled by path length to keep consistent feel on different screens
+    const base = 1.15; // seconds
+    const duration = (base * durationMultiplier).toFixed(2) + 's';
+    pathEl.style.animationDuration = duration;
+  }
+
+  const p1 = document.getElementById('ecgPathPrimary');
+  const p2 = document.getElementById('ecgPathSecondary');
+  setupPath(p1, 1.0);
+  setupPath(p2, 1.0);
+
+  // Improve touch behavior
+  document.addEventListener('touchstart', ()=>{}, {passive:true});
+
+  // Start active by default
+  setPaused(false);
+
+  // Accessibility: allow space/enter to toggle when focused
+  toggleBtn.addEventListener('keydown', (e)=>{
+    if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleBtn.click(); }
+  });
+
+  // Optional: If the user wants the waveform to pulse faster when background is purple vs yellow,
+  // or sync other effects, you can add that here. For now both stroke animations already loop.
+})();
+</script>
+</body>
+</html>
